@@ -16004,6 +16004,10 @@ definitions:
         cursor_field: "created_at"
         partition_fields: ["branch"]
         integer_ids: false
+      # A branch first seen after the initial sync would otherwise start from the newest commit
+      # of all branches, not from start_date, and miss its own history.
+      - type: CustomStateMigration
+        class_name: source_declarative_manifest.components.DropGlobalCursorStateMigration
     schema_loader:
       type: InlineSchemaLoader
       schema:
@@ -19833,6 +19837,15 @@ spec:
         description: List of GitHub repository branches to pull commits for, e.g. `airbytehq/airbyte/master`. If no branches are specified for a repository, the default branch will be pulled.
         order: 4
         pattern_descriptor: org/repo/branch1 org/repo/branch2
+      additional_branches:
+        type: array
+        items:
+          type: string
+        title: Additional Branches In Every Repository
+        examples:
+          - production
+        description: Branch names to also pull commits for in every repository where they exist, on top of the branches above or the default branch, e.g. `production`.
+        order: 7
       max_waiting_time:
         type: integer
         title: Max Waiting Time (in minutes)
