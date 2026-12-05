@@ -296,7 +296,7 @@ The GitHub REST and GraphQL APIs support `since` parameter on many list endpoint
 | `issue_timeline_events` | full refresh | — | — | substream of `issues` |
 | `commit_comment_reactions` | incremental | `created_at` | client-side | substream of `commit_comments` |
 | `issue_comment_reactions` | incremental | `created_at` | parent state (`incremental_dependency`) | substream of `comments`; only comments updated since the last sync are expanded |
-| `commits` | incremental | `created_at` | server-side `since` | slices per branch via `CommitsBranchPartitionRouter` |
+| `commits` | incremental | `created_at` | server-side `since` | slices per branch via `CommitsBranchPartitionRouter`, plus `additional_branches` in every repository; `DropGlobalCursorStateMigration` makes a new branch start from `start_date` |
 | `contributor_activity` | full refresh | — | — | retries 202 with a 90s constant backoff |
 | `workflow_runs` | incremental | `updated_at` | client-side, 32-day window | `CursorPagination` `stop_condition` on `stream_interval` |
 | `workflow_jobs` | incremental | `completed_at` | client-side, 32-day window | substream of `workflow_runs` |

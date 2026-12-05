@@ -205,6 +205,90 @@ def test_commits_branch_selection(branches, expected, rate_limit_mock_response, 
     )
 
 
+@pytest.mark.parametrize(
+    ("branches", "expected"),
+    [
+        pytest.param(None, {"docker/compose": ["main", "production"], "docker/cli": ["main"]}, id="on_top_of_the_default_branch"),
+        pytest.param(
+            ["docker/compose/dev"],
+            {"docker/compose": ["dev", "production"], "docker/cli": ["main"]},
+            id="on_top_of_configured_branches",
+        ),
+        pytest.param(
+            ["docker/compose/production"],
+            {"docker/compose": ["production"], "docker/cli": ["main"]},
+            id="already_configured_is_read_once",
+        ),
+    ],
+)
+def test_commits_additional_branches_are_read_wherever_they_exist(branches, expected, rate_limit_mock_response, requests_mock):
+    other = "docker/cli"
+    config = _config(_REPO, other, additional_branches=["production"], **({"branches": branches} if branches else {}))
+    _mock_repository_resolution(requests_mock, _REPO, other)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}, {"name": "dev"}, {"name": "production"}])
+    requests_mock.get(f"{_API}/repos/{other}/branches", json=[{"name": "main"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit("a", _AFTER_START)])
+    requests_mock.get(f"{_API}/repos/{other}/commits", json=[_commit("b", _AFTER_START)])
+
+    records, statuses, _, error = _read(config, "commits")
+
+    assert error is None
+    assert statuses[-1] == "COMPLETE"
+    read = {}
+    for record in records:
+        read.setdefault(record["repository"], []).append(record["branch"])
+    assert {repository: sorted(read_branches) for repository, read_branches in read.items()} == expected
+
+
+def test_commits_branch_added_later_is_read_from_start_date(rate_limit_mock_response, requests_mock):
+    """A branch without state must not start from the global cursor, the newest commit of every
+    branch, or its history before that is never read."""
+    config = _config(_REPO, additional_branches=["production"])
+    _mock_repository_resolution(requests_mock, _REPO)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}, {"name": "production"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit("a", _LATER)])
+    state = {
+        "use_global_cursor": False,
+        "state": {"created_at": _LATER},
+        "lookback_window": 3600,
+        "states": [{"partition": {"branch": "main", "parent_slice": {"repository": _REPO}}, "cursor": {"created_at": _LATER}}],
+    }
+
+    _, _, states, error = _read(config, "commits", state=_state_message("commits", state))
+
+    assert error is None
+    assert sorted(_requested(requests_mock, "/commits")) == [
+        f"/repos/{_REPO}/commits?per_page=100&sha=main&since=2022-07-01t00%3a00%3a00z",
+        f"/repos/{_REPO}/commits?per_page=100&sha=production&since=2022-01-01t00%3a00%3a00z",
+    ]
+    assert set(_partition_cursors(states[-1])) == {
+        '{"branch": "main", "parent_slice": {"repository": "docker/compose"}}',
+        '{"branch": "production", "parent_slice": {"repository": "docker/compose"}}',
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "migrated"),
+    [
+        pytest.param(
+            {"use_global_cursor": False, "state": {"created_at": _LATER}, "lookback_window": 5, "states": [{"partition": {}, "cursor": {}}]},
+            {"use_global_cursor": False, "states": [{"partition": {}, "cursor": {}}]},
+            id="per_partition",
+        ),
+        pytest.param({"use_global_cursor": True, "state": {"created_at": _LATER}, "states": []}, None, id="global_cursor_mode_kept"),
+        pytest.param({"states": [{"partition": {}, "cursor": {}}]}, None, id="nothing_to_drop"),
+    ],
+)
+def test_drop_global_cursor_state_migration(state, migrated):
+    from components import DropGlobalCursorStateMigration
+
+    migration = DropGlobalCursorStateMigration(config={}, parameters={})
+
+    assert migration.should_migrate(state) is (migrated is not None)
+    if migrated is not None:
+        assert migration.migrate(state) == migrated
+
+
 def test_commits_two_syncs_legacy_scenario(rate_limit_mock_response, requests_mock):
     """`test_stream_commits_incremental_read`, ported. The second sync sends the first sync's
     cursor as `since`; the record dated exactly the cursor comes back and is re-emitted (the

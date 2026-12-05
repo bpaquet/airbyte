@@ -679,6 +679,25 @@ class PullRequestCommentReactionsStateMigration(StateMigration):
 
 
 @dataclass
+class DropGlobalCursorStateMigration(StateMigration):
+    """Drop the global cursor of a per-partition state, so a partition without state starts from
+    `start_date`.
+
+    The CDK starts a new partition from the global cursor, the newest record of all partitions.
+    For `commits`, a branch or repository added later would then skip its whole history.
+    """
+
+    config: Config
+    parameters: Mapping[str, Any]
+
+    def should_migrate(self, stream_state: Mapping[str, Any]) -> bool:
+        return bool(stream_state) and "state" in stream_state and "states" in stream_state and not stream_state.get("use_global_cursor")
+
+    def migrate(self, stream_state: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {key: value for key, value in stream_state.items() if key not in ("state", "lookback_window")}
+
+
+@dataclass
 class PerPartitionToGlobalCursorStateMigration(StateMigration):
     """Collapse a per-partition substream state into the global-cursor shape.
 
@@ -810,11 +829,13 @@ class CommitsBranchPartitionRouter(SubstreamPartitionRouter):
 
     The parent lists every branch of every repository. For a repository, the configured `branches`
     entries (`owner/repo/branch`) that exist are used; when none is configured, or none of the
-    configured ones exists, the repository's default branch is used instead.
+    configured ones exists, the repository's default branch is used instead. Branches named in
+    `additional_branches` are added in every repository where they exist.
     """
 
     def stream_slices(self) -> Iterable[StreamSlice]:
         configured = set(self.config.get("branches") or [])
+        additional = set(self.config.get("additional_branches") or [])
         # groupby groups only adjacent items. Branch slices arrive repo-by-repo because
         # SubstreamPartitionRouter iterates parent partitions outer / parent records inner, and
         # repository_partition_router emits each repository once -- UnionPartitionRouter dedupes
@@ -831,6 +852,8 @@ class CommitsBranchPartitionRouter(SubstreamPartitionRouter):
                     wanted = [
                         StreamSlice(partition={"branch": default_branch, "parent_slice": {"repository": repository}}, cursor_slice={})
                     ]
+            selected = {s.partition["branch"] for s in wanted}
+            wanted += [s for s in branch_slices if s.partition["branch"] in additional and s.partition["branch"] not in selected]
             yield from wanted
 
 
