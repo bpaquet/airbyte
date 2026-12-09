@@ -289,6 +289,7 @@ The GitHub REST and GraphQL APIs support `since` parameter on many list endpoint
 | `issues` | incremental | `updated_at` | server-side `since` | |
 | `review_comments` | incremental | `updated_at` | server-side `since` | |
 | `pull_request_commits` | incremental | `pull_request_updated_at` | parent state (`incremental_dependency`) | substream of `pull_requests`; only pull requests updated since the last sync are expanded; keyed on `repository`, `pull_number`, `sha` |
+| `commit_files` | incremental | `created_at` | parent state (`incremental_dependency`) | substream of `commits`, one `commits/{sha}` request per new non-merge commit; `commit_files_start_date` bounds the backfill; keyed on `repository`, `sha`, `filename` |
 | `project_columns` | incremental | `updated_at` | client-side | substream of `projects` |
 | `project_cards` | incremental | `updated_at` | client-side | substream of `project_columns` |
 | `team_members` | full refresh | — | — | substream of `teams` |

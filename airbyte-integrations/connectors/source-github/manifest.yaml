@@ -7786,6 +7786,100 @@ definitions:
                   - "null"
                   - integer
 
+  commit_files_stream:
+    # API docs: https://docs.github.com/en/rest/commits/commits?apiVersion=2022-11-28#get-a-commit
+    type: DeclarativeStream
+    name: commit_files
+    primary_key: ["repository", "sha", "filename"]
+    retriever:
+      type: SimpleRetriever
+      requester:
+        $ref: "#/definitions/repository_scoped_requester"
+        path: "repos/{{ stream_slice.extra_fields['repository'] }}/commits/{{ stream_partition.sha }}"
+      record_selector:
+        type: RecordSelector
+        extractor:
+          type: DpathExtractor
+          field_path: ["files"]
+      paginator:
+        $ref: "#/definitions/page_link_paginator"
+      partition_router:
+        type: CustomPartitionRouter
+        class_name: source_declarative_manifest.components.CommitFilesPartitionRouter
+        parent_stream_configs:
+          - type: ParentStreamConfig
+            stream:
+              $ref: "#/definitions/commits_stream"
+            parent_key: "sha"
+            partition_field: "sha"
+            # Only commits read since the last sync are expanded.
+            incremental_dependency: true
+            extra_fields:
+              - ["repository"]
+              - ["created_at"]
+              - ["parents"]
+    transformations:
+      - type: RemoveFields
+        field_pointers:
+          - ["sha"]
+          - ["patch"]
+          - ["blob_url"]
+          - ["raw_url"]
+          - ["contents_url"]
+      - type: AddFields
+        fields:
+          - path: ["repository"]
+            value: "{{ stream_slice.extra_fields['repository'] }}"
+          - path: ["sha"]
+            value: "{{ stream_partition.sha }}"
+          - path: ["created_at"]
+            value: "{{ stream_slice.extra_fields['created_at'] }}"
+    incremental_sync:
+      $ref: "#/definitions/semi_incremental_cursor_base"
+      cursor_field: "created_at"
+      global_substream_cursor: true
+    schema_loader:
+      type: InlineSchemaLoader
+      schema:
+        $schema: https://json-schema.org/draft-07/schema#
+        type: object
+        properties:
+          repository:
+            description: The repository of the commit.
+            type: string
+          sha:
+            description: The SHA of the commit.
+            type: string
+          created_at:
+            description: The author date of the commit.
+            type: string
+            format: date-time
+          filename:
+            description: The path of the file.
+            type: string
+          previous_filename:
+            description: The previous path of a renamed file.
+            type:
+              - "null"
+              - string
+          status:
+            description: added, removed, modified, renamed, copied, changed or unchanged.
+            type:
+              - "null"
+              - string
+          additions:
+            type:
+              - "null"
+              - integer
+          deletions:
+            type:
+              - "null"
+              - integer
+          changes:
+            type:
+              - "null"
+              - integer
+
   pull_request_commits_stream:
     # API docs: https://docs.github.com/en/rest/pulls/pulls?apiVersion=2022-11-28#list-commits-on-a-pull-request
     type: DeclarativeStream
@@ -19693,6 +19787,7 @@ streams:
   - $ref: "#/definitions/issues_stream"
   - $ref: "#/definitions/review_comments_stream"
   - $ref: "#/definitions/pull_request_commits_stream"
+  - $ref: "#/definitions/commit_files_stream"
   - $ref: "#/definitions/project_columns_stream"
   - $ref: "#/definitions/project_cards_stream"
   - $ref: "#/definitions/team_members_stream"
@@ -19872,6 +19967,16 @@ spec:
           - production
         description: Branch names to also pull commits for in every repository where they exist, on top of the branches above or the default branch, e.g. `production`.
         order: 7
+      commit_files_start_date:
+        type: string
+        title: Commit Files Start Date
+        description: Only commits created on or after this date are expanded into `commit_files`, one request per commit. If not set, every commit is expanded. Merge commits are never expanded.
+        examples:
+          - "2025-01-01T00:00:00Z"
+        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
+        pattern_descriptor: YYYY-MM-DDTHH:mm:ssZ
+        format: date-time
+        order: 8
       max_waiting_time:
         type: integer
         title: Max Waiting Time (in minutes)

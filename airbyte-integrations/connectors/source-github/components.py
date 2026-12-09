@@ -857,6 +857,25 @@ class CommitsBranchPartitionRouter(SubstreamPartitionRouter):
             yield from wanted
 
 
+class CommitFilesPartitionRouter(SubstreamPartitionRouter):
+    """One partition per commit to expand into its files.
+
+    Merge commits are skipped: their diff against the first parent repeats changes already
+    listed for the merged commits. Commits older than `commit_files_start_date` are skipped to
+    bound the one-request-per-commit backfill.
+    """
+
+    def stream_slices(self) -> Iterable[StreamSlice]:
+        floor = self.config.get("commit_files_start_date")
+        for stream_slice in super().stream_slices():
+            if len(stream_slice.extra_fields.get("parents") or []) > 1:
+                continue
+            created_at = stream_slice.extra_fields.get("created_at")
+            if floor and created_at and ab_datetime_parse(created_at) < ab_datetime_parse(floor):
+                continue
+            yield stream_slice
+
+
 @dataclass
 class ConfigNormalization(ConfigTransformation):
     """Default/normalize `api_url`, convert the legacy `repository`/`branch` strings to
