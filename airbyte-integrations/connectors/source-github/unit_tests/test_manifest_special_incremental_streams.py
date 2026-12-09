@@ -205,6 +205,195 @@ def test_commits_branch_selection(branches, expected, rate_limit_mock_response, 
     )
 
 
+@pytest.mark.parametrize(
+    ("branches", "expected"),
+    [
+        pytest.param(None, {"docker/compose": ["main", "production"], "docker/cli": ["main"]}, id="on_top_of_the_default_branch"),
+        pytest.param(
+            ["docker/compose/dev"],
+            {"docker/compose": ["dev", "production"], "docker/cli": ["main"]},
+            id="on_top_of_configured_branches",
+        ),
+        pytest.param(
+            ["docker/compose/production"],
+            {"docker/compose": ["production"], "docker/cli": ["main"]},
+            id="already_configured_is_read_once",
+        ),
+    ],
+)
+def test_commits_additional_branches_are_read_wherever_they_exist(branches, expected, rate_limit_mock_response, requests_mock):
+    other = "docker/cli"
+    config = _config(_REPO, other, additional_branches=["production"], **({"branches": branches} if branches else {}))
+    _mock_repository_resolution(requests_mock, _REPO, other)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}, {"name": "dev"}, {"name": "production"}])
+    requests_mock.get(f"{_API}/repos/{other}/branches", json=[{"name": "main"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit("a", _AFTER_START)])
+    requests_mock.get(f"{_API}/repos/{other}/commits", json=[_commit("b", _AFTER_START)])
+
+    records, statuses, _, error = _read(config, "commits")
+
+    assert error is None
+    assert statuses[-1] == "COMPLETE"
+    read = {}
+    for record in records:
+        read.setdefault(record["repository"], []).append(record["branch"])
+    assert {repository: sorted(read_branches) for repository, read_branches in read.items()} == expected
+
+
+def test_commits_branch_added_later_is_read_from_start_date(rate_limit_mock_response, requests_mock):
+    """A branch without state must not start from the global cursor, the newest commit of every
+    branch, or its history before that is never read."""
+    config = _config(_REPO, additional_branches=["production"])
+    _mock_repository_resolution(requests_mock, _REPO)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}, {"name": "production"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit("a", _LATER)])
+    state = {
+        "use_global_cursor": False,
+        "state": {"created_at": _LATER},
+        "lookback_window": 3600,
+        "states": [{"partition": {"branch": "main", "parent_slice": {"repository": _REPO}}, "cursor": {"created_at": _LATER}}],
+    }
+
+    _, _, states, error = _read(config, "commits", state=_state_message("commits", state))
+
+    assert error is None
+    assert sorted(_requested(requests_mock, "/commits")) == [
+        f"/repos/{_REPO}/commits?per_page=100&sha=main&since=2022-07-01t00%3a00%3a00z",
+        f"/repos/{_REPO}/commits?per_page=100&sha=production&since=2022-01-01t00%3a00%3a00z",
+    ]
+    assert set(_partition_cursors(states[-1])) == {
+        '{"branch": "main", "parent_slice": {"repository": "docker/compose"}}',
+        '{"branch": "production", "parent_slice": {"repository": "docker/compose"}}',
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "migrated"),
+    [
+        pytest.param(
+            {"use_global_cursor": False, "state": {"created_at": _LATER}, "lookback_window": 5, "states": [{"partition": {}, "cursor": {}}]},
+            {"use_global_cursor": False, "states": [{"partition": {}, "cursor": {}}]},
+            id="per_partition",
+        ),
+        pytest.param({"use_global_cursor": True, "state": {"created_at": _LATER}, "states": []}, None, id="global_cursor_mode_kept"),
+        pytest.param({"states": [{"partition": {}, "cursor": {}}]}, None, id="nothing_to_drop"),
+    ],
+)
+def test_drop_global_cursor_state_migration(state, migrated):
+    from components import DropGlobalCursorStateMigration
+
+    migration = DropGlobalCursorStateMigration(config={}, parameters={})
+
+    assert migration.should_migrate(state) is (migrated is not None)
+    if migrated is not None:
+        assert migration.migrate(state) == migrated
+
+
+def _commit_with_parents(sha, date, parents=1):
+    return {**_commit(sha, date), "parents": [{"sha": f"{sha}-p{i}"} for i in range(parents)]}
+
+
+def _file(filename, **fields):
+    return {
+        "sha": "blob",
+        "filename": filename,
+        "status": "modified",
+        "additions": 1,
+        "deletions": 2,
+        "changes": 3,
+        "patch": "@@ -1 +1 @@",
+        "blob_url": "b",
+        "raw_url": "r",
+        "contents_url": "c",
+        **fields,
+    }
+
+
+def test_commit_files_expand_each_commit_but_merges_and_commits_before_the_floor(rate_limit_mock_response, requests_mock):
+    config = _config(_REPO, commit_files_start_date="2022-05-01T00:00:00Z")
+    _mock_repository_resolution(requests_mock, _REPO)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}])
+    requests_mock.get(
+        f"{_API}/repos/{_REPO}/commits",
+        json=[
+            _commit_with_parents("a", _AFTER_START),
+            _commit_with_parents("m", _LATER, parents=2),
+            _commit_with_parents("old", "2022-02-01T00:00:00Z"),
+        ],
+    )
+    requests_mock.get(
+        f"{_API}/repos/{_REPO}/commits/a",
+        json={"sha": "a", "files": [_file("app/x.rb"), _file("mfr/y.ts", status="renamed", previous_filename="mfr/z.ts")]},
+    )
+
+    records, statuses, _, error = _read(config, "commit_files")
+
+    assert error is None
+    assert statuses[-1] == "COMPLETE"
+    assert records == [
+        {"filename": "app/x.rb", "status": "modified", "additions": 1, "deletions": 2, "changes": 3, "repository": _REPO, "sha": "a", "created_at": _AFTER_START},
+        {
+            "filename": "mfr/y.ts",
+            "status": "renamed",
+            "additions": 1,
+            "deletions": 2,
+            "changes": 3,
+            "previous_filename": "mfr/z.ts",
+            "repository": _REPO,
+            "sha": "a",
+            "created_at": _AFTER_START,
+        },
+    ]
+    assert [path for path in _requested(requests_mock, "/commits/")] == [f"/repos/{_REPO}/commits/a?per_page=100"]
+
+
+def test_commit_files_follow_the_files_pages(rate_limit_mock_response, requests_mock):
+    config = _config(_REPO)
+    _mock_repository_resolution(requests_mock, _REPO)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit_with_parents("a", _AFTER_START)])
+    detail = f"{_API}/repos/{_REPO}/commits/a"
+    requests_mock.get(
+        f"{detail}?per_page=100",
+        json={"sha": "a", "files": [_file("one")]},
+        headers={"Link": f'<{detail}?per_page=100&page=2>; rel="next"'},
+    )
+    requests_mock.get(f"{detail}?per_page=100&page=2", json={"sha": "a", "files": [_file("two")]})
+
+    records, _, _, error = _read(config, "commit_files")
+
+    assert error is None
+    assert [record["filename"] for record in records] == ["one", "two"]
+
+
+def test_commit_files_second_sync_only_expands_new_commits(rate_limit_mock_response, requests_mock):
+    config = _config(_REPO)
+    _mock_repository_resolution(requests_mock, _REPO)
+    requests_mock.get(f"{_API}/repos/{_REPO}/branches", json=[{"name": "main"}])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=[_commit_with_parents("a", _AFTER_START)])
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits/a", json={"sha": "a", "files": [_file("x")]})
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits/b", json={"sha": "b", "files": [_file("y")]})
+
+    first, _, states, error = _read(config, "commit_files")
+    assert error is None
+    assert [record["sha"] for record in first] == ["a"]
+
+    def since_filtered(request, context):
+        since = (request.qs.get("since") or [""])[0].upper()
+        commits = [_commit_with_parents("b", _LATER), _commit_with_parents("a", _AFTER_START)]
+        return [commit for commit in commits if commit["commit"]["author"]["date"] >= since]
+
+    requests_mock.get(f"{_API}/repos/{_REPO}/commits", json=since_filtered)
+    requests_mock.reset_mock()
+
+    second, _, _, error = _read(config, "commit_files", state=_state_message("commit_files", states[-1].stream.stream_state.__dict__))
+
+    assert error is None
+    assert "b" in [record["sha"] for record in second]
+    # GitHub's `since` is inclusive, so each branch's newest already-read commit is expanded again.
+    assert sorted(_requested(requests_mock, "/commits/")) == [f"/repos/{_REPO}/commits/a?per_page=100", f"/repos/{_REPO}/commits/b?per_page=100"]
+
+
 def test_commits_two_syncs_legacy_scenario(rate_limit_mock_response, requests_mock):
     """`test_stream_commits_incremental_read`, ported. The second sync sends the first sync's
     cursor as `since`; the record dated exactly the cursor comes back and is re-emitted (the
