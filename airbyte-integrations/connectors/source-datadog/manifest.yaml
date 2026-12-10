@@ -175,6 +175,126 @@ definitions:
         type: InlineSchemaLoader
         schema:
           $ref: "#/schemas/incidents"
+    incident_timeline:
+      type: DeclarativeStream
+      name: incident_timeline
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/base_requester"
+          path: v2/incidents/{{ stream_partition.incident_id }}/timeline
+          http_method: GET
+          request_parameters:
+            page[size]: "1000"
+          request_headers:
+            DD-APPLICATION-KEY: "{{ config['application_key'] }}"
+          error_handler:
+            type: CompositeErrorHandler
+            error_handlers:
+              - type: DefaultErrorHandler
+                max_retries: 10
+                backoff_strategies:
+                  - type: WaitTimeFromHeader
+                    header: X-RateLimit-Reset
+                response_filters:
+                  - type: HttpResponseFilter
+                    action: RETRY
+                    http_codes:
+                      - 429
+                    error_message: Too many requests, retrying...
+                  - type: HttpResponseFilter
+                    action: IGNORE
+                    http_codes:
+                      - 404
+                    error_message: Incident not found, skipping
+        record_selector:
+          type: RecordSelector
+          extractor:
+            type: DpathExtractor
+            field_path:
+              - data
+          record_filter:
+            type: RecordFilter
+            condition: >-
+              {{ not record['attributes'].get('deleted') and
+              record['attributes'].get('cell_type') not in ['meeting_transcript',
+              'meeting_summary'] }}
+        paginator:
+          type: DefaultPaginator
+          page_token_option:
+            type: RequestOption
+            field_name: page[offset]
+            inject_into: request_parameter
+          pagination_strategy:
+            type: CursorPagination
+            cursor_value: >-
+              {{ response.get("meta", {}).get("pagination",
+              {}).get("next_offset", {}) }}
+            stop_condition: >-
+              {{ not response.get("data") or response.get("meta",
+              {}).get("pagination", {}).get("next_offset") ==
+              response.get("meta", {}).get("pagination", {}).get("offset") }}
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/incidents"
+              parent_key: id
+              partition_field: incident_id
+      transformations:
+        - type: AddFields
+          fields:
+            - path:
+                - incident_id
+              value: "{{ stream_partition.incident_id }}"
+            - path:
+                - cell_type
+              value: "{{ record['attributes'].get('cell_type') }}"
+            - path:
+                - content
+              value: "{{ record['attributes'].get('content') }}"
+            - path:
+                - created
+              value: "{{ record['attributes'].get('created') }}"
+            - path:
+                - modified
+              value: "{{ record['attributes'].get('modified') }}"
+            - path:
+                - deleted
+              value: "{{ record['attributes'].get('deleted') }}"
+            - path:
+                - display_time
+              value: "{{ record['attributes'].get('display_time') }}"
+            - path:
+                - important
+              value: "{{ record['attributes'].get('important') }}"
+            - path:
+                - source
+              value: "{{ record['attributes'].get('source') }}"
+            - path:
+                - created_by_uuid
+              value: "{{ record['attributes'].get('created_by_uuid') }}"
+            - path:
+                - last_modified_by_uuid
+              value: "{{ record['attributes'].get('last_modified_by_uuid') }}"
+            - path:
+                - parent_uuid
+              value: "{{ record['attributes'].get('parent_uuid') }}"
+            - path:
+                - thread_summary
+              value: "{{ record['attributes'].get('thread_summary') }}"
+        - type: RemoveFields
+          field_pointers:
+            - - attributes
+            - - relationships
+            - - type
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/incident_timeline"
     logs:
       type: DeclarativeStream
       name: logs
@@ -400,6 +520,7 @@ streams:
   - $ref: "#/definitions/streams/downtimes"
   - $ref: "#/definitions/streams/incident_teams"
   - $ref: "#/definitions/streams/incidents"
+  - $ref: "#/definitions/streams/incident_timeline"
   - $ref: "#/definitions/streams/logs"
   - $ref: "#/definitions/streams/metrics"
   - $ref: "#/definitions/streams/monitors"
@@ -521,6 +642,7 @@ metadata:
     downtimes: false
     incident_teams: false
     incidents: false
+    incident_timeline: false
     logs: false
     metrics: false
     monitors: false
@@ -991,6 +1113,72 @@ schemas:
                     type:
                       - string
                     description: A unique identifier that represents the user.
+  incident_timeline:
+    type: object
+    $schema: http://json-schema.org/schema#
+    additionalProperties: true
+    properties:
+      id:
+        type:
+          - "null"
+          - string
+      incident_id:
+        type:
+          - "null"
+          - string
+      cell_type:
+        type:
+          - "null"
+          - string
+      created:
+        type:
+          - "null"
+          - string
+        format: date-time
+      modified:
+        type:
+          - "null"
+          - string
+        format: date-time
+      deleted:
+        type:
+          - "null"
+          - string
+        format: date-time
+      display_time:
+        type:
+          - "null"
+          - string
+        format: date-time
+      important:
+        type:
+          - "null"
+          - boolean
+      source:
+        type:
+          - "null"
+          - string
+      created_by_uuid:
+        type:
+          - "null"
+          - string
+      last_modified_by_uuid:
+        type:
+          - "null"
+          - string
+      parent_uuid:
+        type:
+          - "null"
+          - string
+      thread_summary:
+        type:
+          - "null"
+          - string
+      content:
+        type:
+          - "null"
+          - object
+        additionalProperties: true
   incidents:
     type: object
     $schema: http://json-schema.org/draft-07/schema#

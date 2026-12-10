@@ -61,6 +61,7 @@ The Datadog source connector supports the following [sync modes](https://docs.ai
 - [Downtimes](https://docs.datadoghq.com/api/latest/downtimes/#get-all-downtimes)
 - [IncidentTeams](https://docs.datadoghq.com/api/latest/incident-teams/#get-a-list-of-all-incident-teams)
 - [Incidents](https://docs.datadoghq.com/api/latest/incidents/#get-a-list-of-incidents)
+- [Incident Timeline](https://docs.datadoghq.com/api/latest/incidents/#get-a-list-of-an-incidents-timeline-cells) (excludes meeting transcripts/summaries and deleted cells)
 - [Logs](https://docs.datadoghq.com/api/latest/logs/#search-logs)
 - [Metrics](https://docs.datadoghq.com/api/latest/metrics/#get-a-list-of-metrics)
 - [Monitors](https://docs.datadoghq.com/api/latest/monitors/#get-all-monitor-details)
@@ -80,6 +81,7 @@ If you use Airbyte Cloud and your organization restricts access to specific IPs,
 
 | Version | Date       | Pull Request                                             | Subject                                                                      |
 |:--------|:-----------|:---------------------------------------------------------|:-----------------------------------------------------------------------------|
+| 2.1.0 | 2026-12-10 | [TBD](https://github.com/airbytehq/airbyte/pull/TBD) | Add incident_timeline stream |
 | 2.0.25 | 2026-10-13 | [TBD](https://github.com/airbytehq/airbyte/pull/TBD) | Fix incidents stream infinite pagination loop, page size 100, backoff on X-RateLimit-Reset |
 | 2.0.24 | 2025-05-24 | [60420](https://github.com/airbytehq/airbyte/pull/60420) | Update dependencies |
 | 2.0.23 | 2025-05-10 | [59399](https://github.com/airbytehq/airbyte/pull/59399) | Update dependencies |
